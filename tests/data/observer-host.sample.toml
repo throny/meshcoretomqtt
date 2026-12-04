@@ -1,0 +1,150 @@
+# Sanitized sample resembling the production observer-host config (fake values).
+[general]
+iata = "TST"
+log_level = "INFO"
+sync_time = true
+transport = "coc"
+
+# Legacy table from the removed GATT transport; must be ignored.
+[ble]
+address = "02:00:00:00:00:02"
+watchdog_timeout = 900
+
+[coc]
+address = "02:00:00:00:00:01"
+adapter = "hci0"
+helper = "/opt/mctomqtt/bin/observer-coc-helper"
+data_socket = "/run/mctomqtt/coc-data.sock"
+control_socket = "/run/mctomqtt/coc-control.sock"
+
+[[broker]]
+name = "broker-0"
+enabled = true
+server = "broker0.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-1"
+enabled = true
+server = "broker1.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-2"
+enabled = true
+server = "broker2.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-3"
+enabled = true
+server = "broker3.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-4"
+enabled = true
+server = "broker4.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-5"
+enabled = true
+server = "broker5.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-6"
+enabled = true
+server = "broker6.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-7"
+enabled = true
+server = "broker7.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-8"
+enabled = true
+server = "broker8.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-9"
+enabled = true
+server = "broker9.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false
+
+[[broker]]
+name = "broker-10"
+enabled = true
+server = "broker10.example.invalid"
+port = 1883
+transport = "tcp"
+keepalive = 60
+qos = 0
+retain = true
+auth.method = "none"
+tls.enabled = false

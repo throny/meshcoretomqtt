@@ -113,6 +113,8 @@ branch = "main"
 # port = 1883
 # transport = "tcp"          # "tcp" or "websockets"
 # keepalive = 60
+# Reconnect retries are owned by the bridge MQTT manager, not a second
+# independent Paho reconnect loop.
 # client_id_prefix = "meshcore_"
 # qos = 0
 # retain = true
