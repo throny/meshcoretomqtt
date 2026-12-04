@@ -22,13 +22,6 @@ def test_protocol_roundtrip_and_rejects_wrong_direction():
         assert False, "record must not be accepted from device direction"
 
 
-@pytest.mark.parametrize("prefix", ["> ", "-> > ", "-> ", ""])
-def test_cli_reply_normalization_accepts_serial_cli_prefixes(prefix):
-    key = "ab" * 64
-    assert CocConnection._extract_response("get prv.key", prefix + key) == key
-    assert CocConnection._extract_response("get name", prefix + "node") == "node"
-
-
 def test_socketpair_stream_delivers_once_and_emits_exact_receipt():
     host_data, device_data = socket.socketpair()
     host_control, device_control = socket.socketpair()

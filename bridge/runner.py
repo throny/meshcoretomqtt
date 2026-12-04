@@ -8,11 +8,12 @@ import subprocess
 import threading
 import time
 from time import sleep
-from typing import Any, TYPE_CHECKING
+from typing import Any, Callable, TYPE_CHECKING
 
 from config_loader import log_config_sources, resolve_transport
 
 from . import serial_connection
+from . import ble_connection
 from . import coc_connection
 from . import message_parser
 from . import background
@@ -32,14 +33,14 @@ def process_device_line(state: BridgeState) -> bool:
         return False
     if getattr(state.device, "record_gap_before_line", False):
         state.last_raw = None
-    # CoC also carries key replies; never dump its unclassified stream to logs.
-    if not isinstance(state.device, coc_connection.CocConnection):
+    # BLE also carries key replies; never dump its unclassified stream to logs.
+    if not isinstance(state.device, (ble_connection.BleConnection, coc_connection.CocConnection)):
         logger.debug(f"RX: {line}")
     message_parser.parse_and_publish(state, line)
     return True
 
 
-def connect_transport(config: dict[str, Any], *, serial_factory=None, coc_factory=None):
+def connect_transport(config: dict[str, Any], *, serial_factory=None, ble_factory=None, coc_factory=None):
     """Connect the explicitly selected device transport; serial is the default."""
     try:
         transport = resolve_transport(config)
@@ -48,7 +49,9 @@ def connect_transport(config: dict[str, Any], *, serial_factory=None, coc_factor
         return None
     if transport == 'serial':
         return (serial_connection.connect if serial_factory is None else serial_factory)(config)
-    return (coc_connection.connect if coc_factory is None else coc_factory)(config)
+    if transport == 'coc':
+        return (coc_connection.connect if coc_factory is None else coc_factory)(config)
+    return (ble_connection.connect if ble_factory is None else ble_factory)(config)
 
 
 def load_client_version(version: str) -> str:
@@ -74,48 +77,41 @@ def handle_signal(state: BridgeState, signum: int, frame: Any) -> None:
     state.should_exit = True
 
 
-def wait_for_system_time_sync(state: BridgeState, *, require_sync: bool = False,
-                              status_reader=None, retry_wait=None) -> bool:
+def wait_for_system_time_sync(state: BridgeState) -> bool:
     """Wait up to 60 seconds for system clock synchronization via timedatectl."""
     attempts = 0
     while attempts < 60 and not state.should_exit:
         try:
-            if status_reader is None:
-                command = (['timedatectl', 'show', '-p', 'NTPSynchronized', '--value']
-                           if require_sync else ['timedatectl', 'status'])
-                result = subprocess.run(command, capture_output=True, text=True, timeout=10)
-            else:
-                result = status_reader()
+            result = subprocess.run(
+                ['timedatectl', 'status'],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
         except FileNotFoundError:
             logger.warning("timedatectl not found — skipping sync check and continuing.")
-            return not require_sync
+            return True
         except Exception as e:
             logger.warning("Error checking time sync (%s). Continuing.", e)
-            return not require_sync
+            return True
 
-        if ((require_sync and result.returncode == 0 and result.stdout.strip() == 'yes')
-                or (not require_sync and "System clock synchronized: yes" in result.stdout)):
+        if "System clock synchronized: yes" in result.stdout:
             return True
         logger.warning("System clock is not synchronized: %s",
                        result.stderr.strip() or result.stdout.strip())
         attempts += 1
-        if retry_wait is None:
-            time.sleep(1)
-        else:
-            retry_wait()
+        time.sleep(1)
 
     logger.warning("Timed out waiting for system clock sync — continuing anyway.")
-    return not require_sync
+    return True
 
 
-def _connect_device(state: BridgeState, transport_factory, *, time_sync_wait=None):
-    """Restore CoC device time after startup or radio reconnect, when enabled."""
+def _connect_device(state: BridgeState, transport_factory):
+    """Connect; for CoC, restore the repeater clock on every (re)connect when enabled."""
     state.device = transport_factory(state.config)
     if (state.device and resolve_transport(state.config) == "coc"
             and state.sync_time_at_start and not state.should_exit):
-        synchronized = (wait_for_system_time_sync(state, require_sync=True)
-                        if time_sync_wait is None else time_sync_wait(state))
-        if synchronized and not state.should_exit:
+        if _host_time_synchronized(state):
             try:
                 state.device.set_time()
                 logger.info("CoC repeater clock synchronized to host UTC")
@@ -126,6 +122,23 @@ def _connect_device(state: BridgeState, transport_factory, *, time_sync_wait=Non
     return state.device
 
 
+def _host_time_synchronized(state: BridgeState) -> bool:
+    """True only when systemd reports NTP sync (bounded wait, 60 s)."""
+    for _ in range(60):
+        if state.should_exit:
+            return False
+        try:
+            result = subprocess.run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'],
+                                    capture_output=True, text=True, timeout=10)
+            if result.returncode == 0 and result.stdout.strip() == 'yes':
+                return True
+        except Exception as e:
+            logger.warning("Error checking time sync (%s)", e)
+            return False
+        time.sleep(1)
+    return False
+
+
 def _reconnect_device(state: BridgeState, transport_factory):
     """Reconnect the runtime transport and request a fresh stats poll."""
     device = _connect_device(state, transport_factory)
@@ -134,7 +147,8 @@ def _reconnect_device(state: BridgeState, transport_factory):
     return device
 
 
-def run(state: BridgeState, *, transport_factory=None) -> None:
+def run(state: BridgeState, *, transport_factory=None,
+        startup_wait: Callable[[float], None] | None = None) -> None:
     """Main orchestration: connect serial, query device, connect MQTT, read loop."""
     stats_thread = threading.Thread(
         target=background.stats_logging_loop,
@@ -147,12 +161,14 @@ def run(state: BridgeState, *, transport_factory=None) -> None:
     # not leave a BlueZ connection alive after this process exits.
     try:
         _run(state, stats_thread,
-             connect_transport if transport_factory is None else transport_factory)
+             connect_transport if transport_factory is None else transport_factory,
+             sleep if startup_wait is None else startup_wait)
     finally:
         _cleanup(state, stats_thread)
 
 
-def _run(state: BridgeState, stats_thread: threading.Thread, transport_factory) -> None:
+def _run(state: BridgeState, stats_thread: threading.Thread, transport_factory,
+         startup_wait: Callable[[float], None]) -> None:
     """Run startup and packet processing within the caller's cleanup scope."""
     log_config_sources(state.config)
 
@@ -233,7 +249,7 @@ def _run(state: BridgeState, stats_thread: threading.Thread, transport_factory) 
             retry_count += 1
             wait_time = min(retry_count * 2, 30)
             logger.warning(f"[MQTT] Initial connection failed. Retrying in {wait_time}s... (attempt {retry_count}/{max_initial_retries})")
-            sleep(wait_time)
+            startup_wait(wait_time)
 
     if state.should_exit:
         return
@@ -249,7 +265,7 @@ def _run(state: BridgeState, stats_thread: threading.Thread, transport_factory) 
 
     # Watchdog: force reconnect if no data received for this many seconds.
     transport_name = resolve_transport(state.config)
-    transport_label = "CoC" if transport_name == "coc" else "Serial"
+    transport_label = {"ble": "BLE", "coc": "CoC"}.get(transport_name, "Serial")
     transport_cfg = state.config.get(transport_name, {})
     watchdog_timeout = transport_cfg.get('watchdog_timeout', 900)
     watchdog_logged = False

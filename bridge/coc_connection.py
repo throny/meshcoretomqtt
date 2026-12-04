@@ -12,7 +12,6 @@ import subprocess
 import threading
 import time
 from collections import OrderedDict, deque
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -42,14 +41,6 @@ _STATE_LOCK = threading.RLock()
 _PEER_STATES: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _ACTIVE_GENERATIONS: dict[str, int] = {}
 _GENERATION_COUNTERS: dict[str, int] = {}
-
-
-@dataclass
-class _PendingCommand:
-    event: threading.Event
-    response: list[str]
-    deadline: float
-    claimed: bool = False
 
 
 def encode_packet(kind: int, session: int, ident: int, payload: bytes = b"") -> bytes:
@@ -184,7 +175,7 @@ class CocConnection(SerialConnection):
         self._state: dict[str, Any] | None = None
         self._closed = threading.Event()
         self._pending_lock = threading.Lock()
-        self._pending: dict[int, _PendingCommand] = {}
+        self._pending: dict[int, tuple[threading.Event, list[str]]] = {}
         self._outbound: queue.PriorityQueue = queue.PriorityQueue(MAX_CONTROL_QUEUE)
         self._outbound_sequence = 0
         self._outbound_lock = threading.Lock()
@@ -309,15 +300,6 @@ class CocConnection(SerialConnection):
             except queue.Empty:
                 continue
             try:
-                _version, kind, _session, ident = HEADER.unpack_from(packet)
-                if kind == COMMAND:
-                    with self._pending_lock:
-                        pending = self._pending.get(ident)
-                        if pending is None or time.monotonic() >= pending.deadline:
-                            continue
-                        # Linearization boundary: after this claim the write is
-                        # in flight and cannot be recalled by a caller timeout.
-                        pending.claimed = True
                 send_frame(self._control, packet)
             except (OSError, ValueError):
                 self._mark_disconnected()
@@ -376,8 +358,8 @@ class CocConnection(SerialConnection):
                 with self._pending_lock:
                     pending = self._pending.get(packet.ident)
                     if pending is not None:
-                        pending.response.append(packet.payload.decode("utf-8", "replace"))
-                        pending.event.set()
+                        pending[1].append(packet.payload.decode("utf-8", "replace"))
+                        pending[0].set()
         except (OSError, EOFError, ValueError):
             self._mark_disconnected()
 
@@ -414,17 +396,14 @@ class CocConnection(SerialConnection):
                 return False, "CoC command capacity exhausted"
             self._next_id += 1
             ident = self._next_id
-            pending = _PendingCommand(threading.Event(), [], time.monotonic() + max(0.0, timeout))
-            self._pending[ident] = pending
-            # Firmware requires increasing request IDs. Allocation and admission
-            # must be one critical section across all concurrent callers.
-            queued = self._queue_control(COMMAND, ident, command.encode("utf-8"))
+            event, response = threading.Event(), []
+            self._pending[ident] = (event, response)
         try:
-            if not queued:
+            if not self._queue_control(COMMAND, ident, command.encode("utf-8")):
                 return False, "CoC control queue full"
-            if not pending.event.wait(max(0.0, pending.deadline - time.monotonic())):
+            if not event.wait(max(0.0, timeout)):
                 return False, "Command timeout"
-            return True, self._extract_response(command, pending.response[0])
+            return True, self._extract_response(command, response[0])
         except (OSError, ValueError):
             return False, "CoC command transport failed"
         finally:

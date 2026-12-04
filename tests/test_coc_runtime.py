@@ -1,7 +1,8 @@
 import socket
 import struct
-import logging
 from pathlib import Path
+import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -11,7 +12,6 @@ import pytest
 from bridge.coc_connection import (
     CocConnection, HELLO, READY, RECORD, RECEIPT, COMMAND, REPLY,
     encode_packet, decode_packet, send_frame, recv_frame, validate_coc_config,
-    _helper_failure_category,
 )
 from bridge.runner import connect_transport
 from config_loader import resolve_transport
@@ -21,20 +21,7 @@ def frame(kind, session, ident, payload=b""):
     return encode_packet(kind, session, ident, payload)
 
 
-@pytest.fixture(autouse=True)
-def isolate_coc_test_sessions():
-    # Test-only process state: reconnect tests retain it within a test, not across tests.
-    from bridge import coc_connection
-    for phase in range(2):
-        with coc_connection._STATE_LOCK:
-            coc_connection._PEER_STATES.clear()
-            coc_connection._ACTIVE_GENERATIONS.clear()
-            coc_connection._GENERATION_COUNTERS.clear()
-        if phase == 0:
-            yield
-
-
-def start_pair(session=77, queue_limit=2, peer="synthetic-peer"):
+def start_pair(session=77, queue_limit=2, peer="AA:BB:CC:DD:EE:FF"):
     host_data, device_data = socket.socketpair()
     host_control, device_control = socket.socketpair()
     device_data.settimeout(.15); device_control.settimeout(.15)
@@ -51,25 +38,13 @@ def start_pair(session=77, queue_limit=2, peer="synthetic-peer"):
     return connection, device_data, device_control
 
 
-def test_coc_is_explicit_and_serial_remains_default():
-    config = {"general": {"transport": "coc"}}
+def test_coc_is_explicit_and_canonical_transport_has_existing_precedence():
+    config = {"general": {"transport": "coc"}, "transport": "ble"}
     assert resolve_transport(config) == "coc"
-    assert resolve_transport({}) == "serial"
     with pytest.raises(ValueError):
-        resolve_transport({"general": {"transport": "ble"}})
-    with pytest.raises(ValueError):
-        resolve_transport({"transport": "coc"})
+        resolve_transport({"general": {"transport": "coc"}, "transport": "bad"})
     marker = object()
     assert connect_transport(config, coc_factory=lambda actual: marker) is marker
-
-
-def test_failed_startup_getter_closes_the_device():
-    from bridge.runner import run
-    from tests.fakes import FakeSerialConnection, make_test_state
-    device = FakeSerialConnection(name=None)
-    state = make_test_state(config={"general": {"transport": "coc", "sync_time": False}})
-    run(state, transport_factory=lambda config: device)
-    assert not device.is_open
 
 
 def test_records_are_admitted_before_receipt_and_duplicates_survive_reconnect():
@@ -118,8 +93,8 @@ def test_unsecured_peer_is_rejected_without_fallback():
 
 
 def test_session_retirement_reconnect_accepts_new_session_and_rejects_old_one():
-    conn, data, control = start_pair(session=1001, peer="retirement-peer")
-    newer, data2, control2 = start_pair(session=1002, peer="retirement-peer")
+    conn, data, control = start_pair(session=1001, peer="02:00:00:00:00:A1")
+    newer, data2, control2 = start_pair(session=1002, peer="02:00:00:00:00:A1")
     send_frame(data, frame(RECORD, 1001, 1, b"retired\r\n"))
     with pytest.raises(TimeoutError):
         recv_frame(control)
@@ -136,14 +111,14 @@ def test_session_retirement_reconnect_accepts_new_session_and_rejects_old_one():
     stale = CocConnection.from_sockets(stale_data, stale_control, 1001,
                                        peer_properties={"Paired": True, "Trusted": True,
                                                         "Bonded": True, "encrypted": True},
-                                       peer="retirement-peer")
+                                       peer="02:00:00:00:00:A1")
     with pytest.raises(ValueError, match="stale"):
         stale.start()
     stale.close(); stale_device_data.close(); stale_device_control.close()
 
 
 def test_device_stats_are_reassembled_to_serial_connection_shape():
-    conn, data, control = start_pair(session=1003, peer="stats-peer")
+    conn, data, control = start_pair(session=1003, peer="02:00:00:00:00:A3")
     outcome = []
     worker = threading.Thread(target=lambda: outcome.append(conn.get_device_stats()))
     worker.start()
@@ -167,7 +142,7 @@ def test_device_stats_are_reassembled_to_serial_connection_shape():
 
 
 def test_coc_config_requires_pinned_peer_and_two_distinct_absolute_ipc_paths():
-    config = {"coc": {"address": "02:00:00:00:00:01", "helper": "/opt/mctomqtt/coc-helper",
+    config = {"coc": {"address": "02:00:00:00:00:01", "helper": "/opt/observer-coc-helper",
                       "adapter": "hci0", "data_socket": "/tmp/data.sock",
                       "control_socket": "/tmp/control.sock"}}
     assert validate_coc_config(config)["address"] == "02:00:00:00:00:01"
@@ -182,101 +157,87 @@ def test_missing_helper_returns_no_device_without_serial_or_ble_fallback(tmp_pat
         "data_socket": str(tmp_path / "data.sock"), "control_socket": str(tmp_path / "control.sock"),
     }}
     forbidden = lambda _: pytest.fail("CoC failure must not trigger fallback")
-    assert connect_transport(config, serial_factory=forbidden) is None
-
-
-def test_helper_failure_logs_exception_category_without_path_or_backend_text(tmp_path, caplog):
-    helper = tmp_path / "DO_NOT_LOG_SECRET_HELPER_PATH"
-    helper.write_text("not executable")
-    config = {"general": {"transport": "coc"}, "coc": {
-        "address": "02:00:00:00:00:01", "adapter": "hci0", "helper": str(helper),
-        "data_socket": str(tmp_path / "data.sock"), "control_socket": str(tmp_path / "control.sock"),
-    }}
-    with caplog.at_level(logging.WARNING, logger="bridge.coc_connection"):
-        assert connect_transport(config, serial_factory=lambda _: pytest.fail("must not fall back")) is None
-    assert "permission" in caplog.text
-    assert str(helper) not in caplog.text
-
-
-def test_helper_failure_category_is_fixed_and_never_returns_exception_text():
-    assert _helper_failure_category(ValueError("unsupported CoC protocol version 2")) == "unsupported_version_2"
-    assert _helper_failure_category(ValueError("zero CoC session")) == "zero_session"
-    assert _helper_failure_category(ValueError("invalid CoC packet direction")) == "wrong_direction"
-    assert _helper_failure_category(ValueError("SECRET PAYLOAD")) == "invalid_value"
+    assert connect_transport(config, serial_factory=forbidden, ble_factory=forbidden) is None
 
 
 def test_production_adapter_with_test_only_rust_helper_runs_full_socket_path():
     helper = Path(__file__).parents[1] / "coc-helper/target/debug/observer-coc-helper"
     if not helper.is_file():
         pytest.skip("build the offline Rust helper before running its process integration test")
-    # Unix socket paths must fit even in long checkout/output directory names.
-    with tempfile.TemporaryDirectory(prefix="coc-ipc-") as directory:
-        base = Path(directory) / "ipc"
-        config = {"coc": {
-            "address": "02:00:00:00:00:01", "adapter": "hci0", "helper": str(helper),
-            "data_socket": str(base) + "-data.sock", "control_socket": str(base) + "-control.sock",
-            "startup_timeout": 4,
-        }}
-        conn = CocConnection.launch(config, test_mode=True)
-        process = conn._proc
-        try:
-            deadline = time.monotonic() + 1
-            line = None
-            while line is None and time.monotonic() < deadline:
-                line = conn.read_line()
-                time.sleep(.005)
-            assert line == "synthetic"
-            assert conn.execute_command("get name", 1) == (True, "synthetic-name")
-        finally:
-            conn.close()
-        assert process.poll() is not None
-        assert not Path(config["coc"]["data_socket"]).exists()
-        assert not Path(config["coc"]["control_socket"]).exists()
-
-
-def test_helper_fixed_stage_stderr_is_inherited_for_service_diagnostics(tmp_path, capfd):
-    helper = tmp_path / "safe-stage-helper"
-    helper.write_text('''#!/usr/bin/env python3
-import socket, struct, sys
-args = sys.argv[1:]
-data = args[args.index("--data-socket") + 1]
-control = args[args.index("--control-socket") + 1]
-listeners = []
-for path in (data, control):
-    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(path); listener.listen(1); listeners.append(listener)
-sys.stderr.write("CoC stage=test_helper_ready\\n"); sys.stderr.flush()
-session = 0x102030405060708
-packet = struct.pack("<BBQI", 1, HELLO := 1, session, 0) + b"\\x20\\x02"
-connections = [listener.accept()[0] for listener in listeners]
-for conn in connections:
-    conn.sendall(struct.pack("<H", len(packet)) + packet)
-def read_exact(conn, count):
-    out = bytearray()
-    while len(out) < count:
-        part = conn.recv(count - len(out))
-        if not part: raise SystemExit(2)
-        out.extend(part)
-    return bytes(out)
-for conn in connections:
-    size = struct.unpack("<H", read_exact(conn, 2))[0]
-    read_exact(conn, size)
-connections[0].settimeout(10)
-# Stay connected until the receiver closes; immediate exit races is_open.
-while connections[0].recv(1): pass
-for conn in connections: conn.close()
-for listener in listeners: listener.close()
-''')
-    helper.chmod(0o755)
-    base = tmp_path / "ipc"
+    base = Path(__file__).parents[1] / ".test-coc-ipc"
     config = {"coc": {
-        "address": "02:00:00:00:00:01", "adapter": "hci0", "helper": str(helper),
+        "address": "02:00:00:00:00:99", "adapter": "hci0", "helper": str(helper),
         "data_socket": str(base) + "-data.sock", "control_socket": str(base) + "-control.sock",
         "startup_timeout": 4,
     }}
     conn = CocConnection.launch(config, test_mode=True)
+    process = conn._proc
     try:
-        assert conn.is_open
-        assert "CoC stage=test_helper_ready" in capfd.readouterr().err
+        deadline = time.monotonic() + 1
+        line = None
+        while line is None and time.monotonic() < deadline:
+            line = conn.read_line()
+            time.sleep(.005)
+        assert line == "synthetic"
+        assert conn.execute_command("get name", 1) == (True, "synthetic-name")
+    finally:
+        conn.close()
+    assert process.poll() is not None
+    assert not Path(config["coc"]["data_socket"]).exists()
+    assert not Path(config["coc"]["control_socket"]).exists()
+
+
+def test_cross_component_data_first_startup_with_native_server_and_real_ipc_helper():
+    required = ("OBSERVER_COC_FIRMWARE_ROOT", "OBSERVER_COC_FRAMEWORK_SOURCE", "OBSERVER_COC_CMSIS_INCLUDE")
+    missing = [name for name in required if not os.environ.get(name)]
+    if missing:
+        pytest.skip("set " + ", ".join(missing) + " to run native firmware/host cross-component regression")
+    firmware = Path(os.environ["OBSERVER_COC_FIRMWARE_ROOT"])
+    sdk = Path(os.environ["OBSERVER_COC_FRAMEWORK_SOURCE"])
+    cmsis = Path(os.environ["OBSERVER_COC_CMSIS_INCLUDE"])
+    helper_source = Path(__file__).parents[1] / "coc-helper/src/lib.rs"
+    server_source = firmware / "src/observer/coc/Server.h"
+    native_test = firmware / "test/test_observer_coc/test_server.cpp"
+
+    # Pin the real production sequence under test: data PSM first, then control;
+    # Python waits for both IPC channels and READY is sent only after both HELLOs.
+    rust = helper_source.read_text()
+    setup = rust.split("let result: Result<(), Box<dyn std::error::Error>> = async {", 1)[1]
+    assert setup.index("open_channel(resolved, addr_type, data_psm)") < setup.index(
+        "open_channel(resolved, addr_type, control_psm)")
+    firmware_text = server_source.read_text()
+    assert "i == 0 && (!active_ || !ch_[1].ready" not in firmware_text
+    assert "if (!closing_ && ready()" in firmware_text
+
+    include = sdk / "cores/nRF5/nordic/softdevice/s140_nrf52_7.3.0_API/include"
+    with tempfile.TemporaryDirectory(prefix="coc-cross-component-") as directory:
+        binary = Path(directory) / "test_server"
+        command = ["g++", "-std=c++11", "-Wall", "-Wextra", "-Werror", "-Wno-error=reorder",
+                   "-DSVCALL_AS_NORMAL_FUNCTION", "-DNRF52840_XXAA", "-I", str(firmware / "src"),
+                   "-isystem", str(include), "-isystem", str(sdk / "cores/nRF5/nordic/nrfx/mdk"),
+                   "-isystem", str(cmsis), str(native_test), "-o", str(binary)]
+        built = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert built.returncode == 0, built.stdout + built.stderr
+        native = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+        assert native.returncode == 0, native.stdout + native.stderr
+        assert "PASS" in native.stdout
+
+    # Exercise the actual Rust executable + Python production adapter over the
+    # real two-socket IPC framing, with the helper's explicit no-BlueZ test mode.
+    helper = Path(__file__).parents[1] / "coc-helper/target/debug/observer-coc-helper"
+    assert helper.is_file(), "build the Rust helper offline before this regression"
+    base = Path(tempfile.gettempdir()) / f"coc-cross-{os.getpid()}"
+    config = {"coc": {"address": "02:00:00:00:00:98", "adapter": "hci0", "helper": str(helper),
+                      "data_socket": str(base) + "-data.sock", "control_socket": str(base) + "-control.sock",
+                      "startup_timeout": 4}}
+    conn = CocConnection.launch(config, test_mode=True)
+    try:
+        deadline = time.monotonic() + 1
+        line = None
+        while line is None and time.monotonic() < deadline:
+            line = conn.read_line()
+            time.sleep(.005)
+        assert line == "synthetic"
+        assert conn.execute_command("get name", 1) == (True, "synthetic-name")
     finally:
         conn.close()

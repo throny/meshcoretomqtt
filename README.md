@@ -17,21 +17,87 @@ One way of tracking a message through the mesh is filtering the MQTT data on the
 `hash` field when the source log format includes it. Dispatcher/serial packet
 logs include `hash=...`, while current repeater packet logs may not.
 
-## Optional Bluetooth connection (experimental)
+## Optional BLE repeater observer (experimental)
 
-The `coc` transport receives a repeater's packet logs over Bluetooth LE instead
-of USB. It needs the CoC repeater firmware and a Linux/BlueZ helper.
-[Prebuilt helpers](https://github.com/throny/meshcoretomqtt/releases/tag/coc-helper-v0.1.0)
-are available for x86-64, ARM64 and ARMv7.
+This modified build advertises `meshcoretomqtt/1.3.0.0-preview+ble` in MQTT
+status messages and token-auth client claims (with a git hash appended when
+available). The `+ble` marker distinguishes this experimental derivative from
+stock upstream; it identifies the build, not the selected transport. Upstream
+package metadata remains unchanged. Node identity, topics and credentials are
+unaffected.
 
-USB serial remains the default. See [Bluetooth setup](docs/coc.md) to select CoC
-and configure the existing service. Your MQTT configuration stays in place.
+USB serial remains the default. An opt-in `general.transport = "ble"` adapter
+supports the custom BLE repeater-observer protocol, **not** the Companion BLE
+protocol or stock repeater firmware. Initial hardware validation covers a
+SenseCAP Solar / P1-Pro repeater and a Linux BlueZ host; other repeater boards,
+Bluetooth adapters and host platforms are unvalidated and may need a port.
 
-Repeater firmware: [v1.18.0-coc.2](https://github.com/throny/MeshCore/releases/tag/v1.18.0-coc.2).
+BLE connection opens are logged at INFO. Command failures and observer-counter
+read failures emit WARNING diagnostics with a fixed command category, failure
+stage, elapsed milliseconds, link state and numeric transport counters. They do
+not include peer addresses, command values, replies or backend exception text.
+These diagnostics do not change timeouts or reconnect policy. Missing uptime
+samples can reflect partial device stats even while MQTT remains connected;
+an `online` status alone is not proof of healthy BLE delivery.
 
-A development build of the firmware has been running on one P1-Pro with a Linux host
-since October 28. The published v1.18.0-coc.2 image has not been run on hardware yet.
-I have not measured power use; there are no battery numbers.
+Each periodic stats poll also logs a numeric `BLE observer framing` summary:
+notification-length buckets/minimum/maximum and separate rejection reasons
+(short header, invalid identity/total, empty payload, overrun, missing start,
+record switch, length change or offset mismatch). These additive counters are
+also in `observer_host` stats and reset with the connection object. They do not
+contain header values or payloads, do not log every notification, and do not
+relax frame validation. A rejection pattern is a diagnostic clue, not by itself
+proof of ATT fragmentation or a count of unique lost RF packets.
+
+BLE teardown calls backend `disconnect()` even after the physical link has
+already dropped. With Bleak 3.0.2, remote disconnection alone leaves its D-Bus
+connection open; releasing that owner prevents stale BlueZ notification sessions
+from surviving reconnects. Notification stop is attempted only while connected.
+Cleanup remains bounded and does not relax ACK/reassembly checks or change
+command timeouts. Offline tests cover this cleanup path; they do not certify
+long-running hardware recovery or establish that every gap has the same cause.
+
+See `config.toml.example` for explicit BLE peer selection and per-broker region
+settings, and validate the exact configuration before running it:
+
+```sh
+python3 preflight_config.py --config /path/to/observer-config.toml
+python3 mctomqtt.py --config /path/to/observer-config.toml
+```
+
+The peer must already be bonded/trusted through the firmware's physical
+operator-authorized enrollment flow. No automatic peer selection, pairing, firmware
+flashing, secret-key provisioning, or service installation is performed by the
+adapter. Private-key material used for broker signing stays in process memory.
+The inherited serial installer/unit is not a turnkey BLE deployment; review
+permissions, isolated configuration and rollback before enabling a BLE service.
+
+Complete records are ACKed after bounded host RAM reassembly, **not** MQTT
+receipt. BLE and MQTT loss/failure counters remain separate; there is no durable
+MQTT replay guarantee. Full power/RF, security/interruption and unattended field
+acceptance remain outside the short initial hardware checks.
+
+Standalone bridge tests report firmware-dependent C++ wire checks as skipped
+when no firmware tree is present. For cross-layer validation set
+`OBSERVER_SOURCE` to the exact reviewed, patched firmware checkout; an explicit
+invalid source fails rather than skipping. The whole-stack candidate workflow
+supplies that source and runs these checks.
+
+### Startup cleanup and contributor conventions
+
+Device cleanup encloses initialization as well as packet processing. Failed
+startup getters, initialization exceptions and exhausted initial MQTT retries
+release the device; stop requests between retries do not start another attempt.
+This is not durable offline delivery or a guarantee against every forced-kill,
+controller or peripheral failure. No automatic Bluetooth reset is performed.
+
+External I/O is supplied through explicit factories for embedding and tests;
+normal CLI defaults, serial selection and network timeouts are unchanged.
+The new BLE tests use injected fakes, real temporary files and real UTC timestamp
+validation rather than global clock/core-module mocks. Permission fixtures use
+an explicit ownership callable with real filesystem operations. Installer
+runtime dependency argv is tested without executing installs or suppressing file
+operations. See `AGENTS.md` for contributor rules and test boundaries.
 
 ## Quick Install
 
@@ -540,6 +606,13 @@ Learn at https://letsmesh.net/
 
   **debug**: Debug info (if enabled on the repeater build).
 
+## MQTT recovery
+
+The bridge manager handles reconnects, including retry delays and fresh auth
+tokens. Paho's independent automatic reconnect is disabled to avoid competing
+connection attempts. Recovery therefore waits for the main loop to run; this
+does not prevent network/broker outages or add packet buffering or replay.
+
 ## Example MQTT data...
 
 Note: origin is the repeater node reporting the data to mqtt. Not the origin of
@@ -555,6 +628,24 @@ Topic: meshcore/SEA/A1B2.../packets QoS: 0
 Direct packet...
 
 ```
+
+## Experimental bonded LE CoC transport
+
+An optional `general.transport = "coc"` backend is available for local
+experimentation. The default remains USB serial; existing GATT BLE remains
+separate. CoC never falls back to serial or BLE. Build the Rust helper in an
+offline candidate workspace using `cargo build --offline --locked --release
+--manifest-path coc-helper/Cargo.toml`; the executable and its dependencies are
+not installed by the normal installer/service.
+
+Configure `[coc]` with the pinned resolved peer address, adapter, executable path,
+and distinct data/control Unix socket paths. The helper requires existing
+Paired/Trusted/Bonded and unblocked BlueZ state, authenticated encrypted GATT
+discovery, and High-security encrypted CoC links. It never scans or pairs. The
+current helper/host intentionally supports the experimental two-channel
+descriptor only; one-channel descriptors are rejected. Host receipts indicate
+bounded in-process admission only, not MQTT receipt or durable storage. This path
+has offline synthetic tests only and is not hardware/service validated.
 Topic: meshcore/SEA/A1B2.../packets QoS: 0
 {"origin": "ag loft rpt", "origin_id": "A1B2...", "timestamp": "2025-03-15T23:09:00.710459", "type": "PACKET", "direction": "rx", "time": "23:08:59", "date": "15/3/2025", "len": "22", "packet_type": "2", "route": "D", "payload_len": "20", "raw": "0A1B2C...", "SNR": "5", "RSSI": "-93", "score": "1000", "hash": "890BFA3069FD1250", "path": "C2 -> E2"}
 ```
