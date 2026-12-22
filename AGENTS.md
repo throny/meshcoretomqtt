@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-meshcoretomqtt is a Python bridge that reads serial data from MeshCore LoRa repeaters and publishes parsed packets/debug data to one or more MQTT brokers. It runs as a long-lived daemon, typically deployed as a systemd/launchd service, Docker container, or NixOS module.
+meshcoretomqtt is a Python bridge that reads data from MeshCore LoRa repeaters, over USB serial (default) or Bluetooth LE L2CAP CoC (Linux), and publishes parsed packets/debug data to one or more MQTT brokers. It runs as a long-lived daemon, typically deployed as a systemd/launchd service, Docker container, or NixOS module.
 
 **Environment note:** This software often runs on low-spec hardware (e.g. Raspberry Pi Zero) and at remote sites with low-bandwidth or high-latency connections. Network operations should use generous timeouts where appropriate.
 
@@ -38,6 +38,7 @@ The runtime codebase is a `bridge/` Python package with a thin entry point (proj
 
 - **`bridge/`** — Python package containing all application logic, split into focused modules:
   - **`serial_connection.py`** — `SerialConnection` ABC + `RealSerialConnection` (device I/O with internal locking) + `connect()` factory
+  - **`coc_connection.py`** — `CocConnection` (a `SerialConnection` that supervises the Rust helper in `coc-helper/`) + `validate_coc_config()` + `connect()`; `runner.connect_transport()` selects it when `general.transport = "coc"`
   - **`auth_provider.py`** — `AuthProvider` ABC + `MeshCoreAuthProvider` (wraps `auth_token.py`)
   - **`broker_client.py`** — `BrokerClient` ABC + `PahoBrokerClient` (wraps paho-mqtt)
   - **`state.py`** — `BridgeState` shared mutable state container (all ~30 instance variables)
@@ -75,7 +76,7 @@ Configuration uses TOML files with a layered override system. Python 3.11+ `toml
 
 **Override mechanism:** Drop-in files are deep-merged over the base config. Nested dicts are merged recursively; `[[broker]]` arrays are merged by `name` field.
 
-**Key config sections:** `[general]`, `[serial]`, `[topics]`, `[remote_serial]`, `[update]`, `[[broker]]` with nested `[broker.tls]` and `[broker.auth]`.
+**Key config sections:** `[general]` (`transport` = `"serial"` or `"coc"`), `[serial]`, `[coc]`, `[topics]`, `[remote_serial]`, `[update]`, `[[broker]]` with nested `[broker.tls]` and `[broker.auth]`.
 
 **Broker auth methods:** `"password"` (username/password), `"token"` (JWT from device Ed25519 key), or `"none"`.
 
@@ -113,7 +114,7 @@ See `config.toml.example` for the full reference with all options and defaults.
 
 ## Development Guidelines
 
-- **No mocks in tests** unless explicitly directed. Prefer extracting testable functions and testing them with real files (e.g., `tmp_path`). Mocks hide bugs and make tests brittle.
+- **No mocks in tests** unless explicitly directed. Exception: installer flow tests may use `unittest.mock.patch`, only to stub interactive prompts and subprocess calls. Prefer extracting testable functions and testing them with real files (e.g., `tmp_path`). Mocks hide bugs and make tests brittle.
 - **Every code change must include a pass on documentation and tests.** Update AGENTS.md, README.md, config.toml.example, and other relevant docs when behavior changes. Add or update tests to cover the change.
 
 ## Testing
