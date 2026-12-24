@@ -166,6 +166,20 @@ def test_device_stats_are_reassembled_to_serial_connection_shape():
     conn.close(); data.close(); control.close()
 
 
+def test_link_stats_are_none_unless_the_firmware_answers_with_json():
+    class Replies(CocConnection):
+        def __init__(self, reply):
+            self.reply = reply
+
+        def execute_command(self, command, timeout=10.0):
+            assert command == "stats-link"
+            return self.reply
+
+    assert Replies((True, '{"rssi":-93,"usb_on":0}')).get_link_stats() == {"rssi": -93, "usb_on": 0}
+    for reply in ((True, "ERR: command not allowed"), (True, "(no output)"), (True, "4"), (False, "Command timeout")):
+        assert Replies(reply).get_link_stats() is None
+
+
 def test_coc_config_requires_pinned_peer_and_two_distinct_absolute_ipc_paths():
     config = {"coc": {"address": "02:00:00:00:00:01", "helper": "/opt/mctomqtt/coc-helper",
                       "adapter": "hci0", "data_socket": "/tmp/data.sock",

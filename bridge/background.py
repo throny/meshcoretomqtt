@@ -1,6 +1,7 @@
 """Background thread loops for stats logging and WebSocket keepalive."""
 from __future__ import annotations
 
+import json
 import logging
 import time
 from time import sleep
@@ -38,6 +39,12 @@ def stats_logging_loop(state: BridgeState) -> None:
                 publish_status(state, "online")
             else:
                 logger.debug("[STATS] No device stats received")
+
+            # The repeater's view of the Bluetooth link; also polled right after a
+            # reconnect, so it shows the reason for every drop. Not published.
+            link_stats = state.device.get_link_stats()
+            if link_stats:
+                logger.info(f"[LINK] {json.dumps(link_stats, separators=(',', ':'))}")
 
         # Calculate uptime
         uptime_seconds = int(time.time() - state.stats['start_time'])
@@ -190,12 +197,16 @@ def _log_device_stats(state: BridgeState, time_elapsed: float) -> None:
         parts.append(f"Queue: {ds['queue_len']}")
 
     if 'recv_errors' in ds:
-        if not interval_known:
+        # The previous poll may lack the counter, for example if the link dropped during it
+        if not interval_known or (prev and 'recv_errors' not in prev):
             parts.append("Err/min (5m): n/a")
         else:
             prev_errors = prev.get('recv_errors', 0) if prev else 0
             errors_delta = ds['recv_errors'] - prev_errors
-            errors_per_min = (errors_delta / time_elapsed) * 60 if time_elapsed > 0 else 0
+            # Prefer the device's clock: after an outage the counter covers more than one interval
+            uptime_delta = ds['uptime_secs'] - prev['uptime_secs'] if 'uptime_secs' in ds and 'uptime_secs' in prev else 0
+            interval = uptime_delta if uptime_delta > 0 else time_elapsed
+            errors_per_min = (errors_delta / interval) * 60 if interval > 0 else 0
             parts.append(f"Err/min (5m): {errors_per_min:.1f}")
 
     if parts:

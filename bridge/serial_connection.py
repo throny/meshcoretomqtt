@@ -46,6 +46,10 @@ class SerialConnection(ABC):
     @abstractmethod
     def get_device_stats(self) -> dict[str, Any]: ...
 
+    def get_link_stats(self) -> dict[str, Any] | None:
+        """The device's view of a wireless link to this host, or None if there is none."""
+        return None
+
     @abstractmethod
     def execute_command(self, command: str, timeout: float = 10.0) -> tuple[bool, str]: ...
 

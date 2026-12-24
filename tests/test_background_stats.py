@@ -30,6 +30,19 @@ class TestDeviceIntervalStats:
         assert "Air (5m): Tx 30.0s (10.00%), Rx 60.0s (20.00%)" in line
         assert "Err/min (5m): 6.0" in line
 
+    def test_errors_per_minute_after_an_outage_use_the_device_clock(self, caplog):
+        # No stats for an hour, while the log interval stayed at five minutes
+        prev = _stats(100, 1000, 10, 10000)
+        cur = _stats(460, 1720, 130, 13600)
+        line = _device_line(prev, cur, caplog)
+        assert "Err/min (5m): 2.0" in line
+
+    def test_errors_per_minute_are_unknown_if_the_previous_poll_lacked_the_counter(self, caplog):
+        prev = _stats(100, 1000, 10, 10000)
+        del prev['recv_errors']
+        line = _device_line(prev, _stats(100, 1000, 63000, 10005), caplog, elapsed=5.0)
+        assert "Err/min (5m): n/a" in line
+
     def test_first_sample(self, caplog):
         line = _device_line(None, _stats(100, 1000, 10, 10000), caplog)
         assert "Air (5m): Tx 100s, Rx 1000s" in line

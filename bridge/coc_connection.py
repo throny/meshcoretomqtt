@@ -33,7 +33,7 @@ HELLO, READY, RECORD, RECEIPT, COMMAND, REPLY, STATS_REQUEST, STATS_REPLY = rang
 TO_DEVICE = {READY, RECEIPT, COMMAND, STATS_REQUEST}
 READ_COMMANDS = frozenset({
     "get name", "get public.key", "get prv.key", "get radio", "ver", "board",
-    "stats-core", "stats-radio", "stats-packets",
+    "stats-core", "stats-radio", "stats-packets", "stats-link",
 })
 _ADDRESS_RE = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\Z")
 _ADAPTER_RE = re.compile(r"hci[0-9]{1,3}\Z")
@@ -480,6 +480,13 @@ class CocConnection(SerialConnection):
             except (ValueError, IndexError, TypeError):
                 continue
         return stats
+
+    def get_link_stats(self) -> dict[str, Any] | None:
+        try:
+            parsed = json.loads(self._get("stats-link") or "")
+        except ValueError:
+            return None  # older firmware refuses the command
+        return parsed if isinstance(parsed, dict) else None
 
     def read_line(self) -> str | None:
         with _STATE_LOCK:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 
 from bridge import background
@@ -44,6 +45,25 @@ def test_stats_refresh_event_polls_and_publishes_without_periodic_sleep(monkeypa
     assert len(status_messages) == 1
     assert status_messages[0]["status"] == "online"
     assert status_messages[0]["stats"] == {"battery_mv": 4100, "uptime_secs": 120}
+
+
+def test_link_stats_are_logged_but_not_published(caplog):
+    client = FakeBrokerClient()
+    client.connect("localhost", 1883)
+    state = make_test_state(device=None, broker_clients=[{"client": client, "broker_idx": 0, "connected": True}])
+    state.device_stats_refresh_event.set()
+
+    class LinkConnection(FakeSerialConnection):
+        def get_link_stats(self):
+            state.should_exit = True
+            return {"rssi": -93, "drops": 4}
+
+    state.device = LinkConnection(stats={"battery_mv": 4100, "uptime_secs": 120})
+    with caplog.at_level(logging.INFO, logger="bridge.background"):
+        background.stats_logging_loop(state)
+
+    assert '[LINK] {"rssi":-93,"drops":4}' in caplog.messages
+    assert client.published and not any("drops" in payload for _topic, payload, _qos, _retain in client.published)
 
 
 def test_stats_refresh_timeout_keeps_periodic_polling(monkeypatch):
