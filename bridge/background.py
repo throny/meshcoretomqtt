@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import threading
 import time
 from time import sleep
 from typing import Any, TYPE_CHECKING
@@ -14,6 +16,9 @@ if TYPE_CHECKING:
     from .state import BridgeState
 
 logger = logging.getLogger(__name__)
+
+STALL_EXIT_CODE = 75  # EX_TEMPFAIL: a service unit can react to this status
+STALL_CHECK_INTERVAL = 30
 
 
 def stats_logging_loop(state: BridgeState) -> None:
@@ -35,6 +40,7 @@ def stats_logging_loop(state: BridgeState) -> None:
             device_stats = state.device.get_device_stats()
             if device_stats:
                 state.stats['device'] = device_stats
+                state.last_device_stats_time = time.monotonic()
                 logger.debug(f"[STATS] Updated device stats: {device_stats}")
                 publish_status(state, "online")
             else:
@@ -211,6 +217,42 @@ def _log_device_stats(state: BridgeState, time_elapsed: float) -> None:
 
     if parts:
         logger.info(f"[DEVICE] {' | '.join(parts)}")
+
+
+def stall_watchdog_loop(state: BridgeState) -> None:
+    """Exit the process when device stats or the main loop stop making progress.
+
+    Trips whether the device is connected or not: a transport stack that fails
+    every connect needs the restart too.
+    """
+    while not state.should_exit:
+        sleep(STALL_CHECK_INTERVAL)
+        if state.should_exit:
+            break
+
+        now = time.monotonic()
+        stats_age = now - state.last_device_stats_time
+        loop_age = now - state.main_loop_heartbeat
+        stalled: list[str] = []
+        if stats_age > state.stall_timeout:
+            stalled.append(f"no device stats for {int(stats_age)}s")
+        if loop_age > state.stall_timeout:
+            stalled.append(f"main loop silent for {int(loop_age)}s")
+        if not stalled:
+            continue
+
+        # A blocked log handler may be the stall itself, so never depend on logging to exit
+        failsafe = threading.Timer(10, os._exit, args=(STALL_EXIT_CODE,))
+        failsafe.daemon = True
+        failsafe.start()
+        logger.error(
+            f"[WATCHDOG] {', '.join(stalled)} (threshold {state.stall_timeout}s), exiting for restart"
+        )
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        failsafe.cancel()
+        # Not sys.exit: stuck threads could hang a normal shutdown
+        os._exit(STALL_EXIT_CODE)
 
 
 def websocket_ping_loop(state: BridgeState, broker_idx: int, broker_client: Any, transport: str) -> None:

@@ -11,6 +11,9 @@ WorkingDirectory=/opt/mctomqtt
 ExecStart=/opt/mctomqtt/venv/bin/python3 /opt/mctomqtt/mctomqtt.py
 Environment="PATH=/usr/local/bin:/usr/bin:/bin"
 Restart=always
+# Optional, for CoC setups with general.stall_timeout: also restart Bluetooth after
+# a watchdog exit (status 75). Needs Restart=on-failure or the Restart=always above.
+# ExecStopPost=+/bin/sh -c 'if [ "$EXIT_STATUS" = 75 ]; then systemctl restart bluetooth; fi'
 RestartSec=10
 NoNewPrivileges=true
 PrivateTmp=true

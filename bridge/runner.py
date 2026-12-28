@@ -247,6 +247,15 @@ def _run(state: BridgeState, stats_thread: threading.Thread, transport_factory) 
     stats_thread.start()
     logger.debug("[STATS] Started statistics logging thread")
 
+    if state.stall_timeout > 0:
+        state.main_loop_heartbeat = time.monotonic()
+        threading.Thread(
+            target=background.stall_watchdog_loop,
+            args=(state,),
+            daemon=True,
+            name="Stall-Watchdog",
+        ).start()
+
     # Watchdog: force reconnect if no data received for this many seconds.
     transport_name = resolve_transport(state.config)
     transport_label = "CoC" if transport_name == "coc" else "Serial"
@@ -259,6 +268,7 @@ def _run(state: BridgeState, stats_thread: threading.Thread, transport_factory) 
     # Main event loop
     try:
         while True:
+            state.main_loop_heartbeat = time.monotonic()
             if state.should_exit:
                 break
 

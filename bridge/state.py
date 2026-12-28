@@ -64,9 +64,14 @@ class BridgeState:
         self.should_exit: bool = False
         self.device_stats_refresh_event = threading.Event()
 
+        # Progress marks for the stall watchdog (monotonic: an NTP step must not trip it)
+        self.last_device_stats_time: float = time.monotonic()
+        self.main_loop_heartbeat: float = time.monotonic()
+
         # Config-derived values
         self.global_iata: str = config.get('general', {}).get('iata', 'XXX')
         self.sync_time_at_start: bool = config.get('general', {}).get('sync_time', True)
+        self.stall_timeout: float = config.get('general', {}).get('stall_timeout', 0)
 
         # Reconnect params
         self.max_reconnect_delay: float = 120.0

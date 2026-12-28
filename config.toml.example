@@ -26,6 +26,13 @@ sync_time = true
 # Device connection: "serial" (default) or the optional Linux CoC helper.
 transport = "serial"
 
+# Stall watchdog: exit with status 75 when no device stats arrive, or the main
+# loop makes no progress, for this many seconds, so the service manager restarts
+# the bridge. Also trips while the device is disconnected. 0 (default) disables.
+# Stats are polled every 300 s, so use at least 900, and leave it disabled if the
+# firmware has no stats commands.
+# stall_timeout = 900
+
 [serial]
 # Serial ports to try connecting to (first successful port is used)
 ports = ["/dev/ttyACM0"]

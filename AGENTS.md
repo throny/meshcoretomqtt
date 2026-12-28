@@ -46,7 +46,7 @@ The runtime codebase is a `bridge/` Python package with a thin entry point (proj
   - **`mqtt_publish.py`** — `safe_publish()`, `build_status_message()`, `publish_status()`
   - **`message_parser.py`** — `RAW_PATTERN`, `PACKET_PATTERN`, `parse_and_publish()`
   - **`remote_serial.py`** — Remote serial command handling, nonce management, JWT validation
-  - **`background.py`** — `stats_logging_loop()`, `websocket_ping_loop()`
+  - **`background.py`** — `stats_logging_loop()`, `stall_watchdog_loop()`, `websocket_ping_loop()`
   - **`mqtt_manager.py`** — `MqttManager` class orchestrating broker connections, reconnection, callbacks
   - **`runner.py`** — `run()` main loop, `handle_signal()`, `wait_for_system_time_sync()`
   - **`__init__.py`** — `MeshCoreBridge` facade class
@@ -105,6 +105,7 @@ See `config.toml.example` for the full reference with all options and defaults.
 ## Key Patterns
 
 - **Thread safety:** Serial port access is protected by internal locking in `RealSerialConnection`. The main loop, stats thread, and remote serial handler all call methods on the `SerialConnection` ABC — the lock is never exposed to callers.
+- **Stall watchdog:** With `general.stall_timeout > 0`, `stall_watchdog_loop()` exits the process with `STALL_EXIT_CODE` (75) via `os._exit` when device stats or the main loop heartbeat get too old.
 - **MQTT auth:** Two modes per broker — username/password or JWT auth tokens (generated from device's Ed25519 private key). Tokens are cached with TTL. Auth operations go through the `AuthProvider` ABC.
 - **Graceful shutdown:** SIGTERM/SIGINT handlers set `state.should_exit = True`. The main loop checks this flag each iteration.
 - **Config access:** `state.config` dict with `state.config.get('section', {}).get('key', default)`. Broker configs accessed via `topics.get_broker_config(state, broker_idx)`.
