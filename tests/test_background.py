@@ -94,3 +94,22 @@ def test_stats_refresh_timeout_keeps_periodic_polling(monkeypatch):
 
     assert timeout_event.wait_timeouts == [300]
     assert state.stats["device"] == {"uptime_secs": 300}
+
+
+def test_stats_loop_survives_losing_the_device_during_a_poll(caplog):
+    """The main loop sets state.device to None when a reconnect fails, also mid-poll."""
+    state = make_test_state()
+
+    class LostDuringPoll(FakeSerialConnection):
+        def get_device_stats(self):
+            state.device = None
+            state.should_exit = True
+            return {}
+
+    state.device = LostDuringPoll()
+    state.device_stats_refresh_event.set()
+
+    with caplog.at_level(logging.INFO):
+        background.stats_logging_loop(state)
+
+    assert any("[SERVICE]" in r.getMessage() for r in caplog.records)

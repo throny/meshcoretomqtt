@@ -36,8 +36,10 @@ def stats_logging_loop(state: BridgeState) -> None:
 
         # Fetch fresh device stats from serial
         logger.debug("[STATS] Fetching fresh device stats from serial...")
-        if state.device:
-            device_stats = state.device.get_device_stats()
+        # Keep one reference: the main loop sets state.device to None when a reconnect fails
+        device = state.device
+        if device:
+            device_stats = device.get_device_stats()
             if device_stats:
                 state.stats['device'] = device_stats
                 state.last_device_stats_time = time.monotonic()
@@ -48,7 +50,7 @@ def stats_logging_loop(state: BridgeState) -> None:
 
             # The repeater's view of the Bluetooth link; also polled right after a
             # reconnect, so it shows the reason for every drop. Not published.
-            link_stats = state.device.get_link_stats()
+            link_stats = device.get_link_stats()
             if link_stats:
                 logger.info(f"[LINK] {json.dumps(link_stats, separators=(',', ':'))}")
 
